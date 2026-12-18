@@ -1,0 +1,48 @@
+image:
+  repository: your-registry.example.com/tag-publisher-manager
+  tag: "1"
+  pullPolicy: Always
+
+service:
+  type: ClusterIP
+  port: 8090
+  
+
+# Database persistence
+persistence:
+  enabled: true
+  size: 5Gi
+  storageClass: ""  # Use default if empty
+
+# Authentication
+auth:
+  # JWT secret for session tokens (auto-generated if empty)
+  jwtSecret: ""
+  # LDAP configuration (optional)
+  ldap:
+    enabled: false
+    server: ""
+    baseDN: ""
+
+# API secret for machine-to-machine auth (edge workers)
+apiSecret: ""
+
+resources:
+  requests:
+    cpu: "250m"
+    memory: "512Mi"
+  limits:
+    cpu: "500m"
+    memory: "1Gi"
+
+# Ingress configuration
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: fleet.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []

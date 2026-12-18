@@ -1,0 +1,17 @@
+{{- if ne .Values.fleet.workerMode "shard" }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tag-publisher-data-pvc
+  labels:
+    app: tag-publisher-worker
+  annotations:
+    "helm.sh/resource-policy": keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 1Gi
+{{- end }}

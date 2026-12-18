@@ -1,0 +1,97 @@
+{{- include "tag-publisher-worker.validateFleetMode" . -}}
+{{- if eq (default "standalone" .Values.fleet.workerMode) "shard" }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: tag-publisher-worker-shard
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: tag-publisher-worker-shard
+spec:
+  serviceName: tag-publisher-worker-shard
+  replicas: {{ .Values.shard.replicas | default 3 }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: tag-publisher-worker-shard
+  template:
+    metadata:
+      labels:
+        app: tag-publisher-worker-shard
+    spec:
+      terminationGracePeriodSeconds: 30
+      affinity:
+              podAntiAffinity:
+                preferredDuringSchedulingIgnoredDuringExecution:
+                  - weight: 100
+                    podAffinityTerm:
+                      labelSelector:
+                        matchExpressions:
+                          - key: app
+                            operator: In
+                            values:
+                              - tag-publisher-worker-shard
+                      topologyKey: "kubernetes.io/hostname"
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: "OnRootMismatch"
+      containers:
+        - name: tag-publisher-worker-shard
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: CONFIG_PATH
+              value: "/data/config.db"
+            - name: QUEUE_PATH
+              value: "/data/queue.db"
+            - name: WEB_PORT
+              value: {{ default "8080" .Values.config.webPort | quote }}
+            - name: MAX_QUEUE_SIZE_MB
+              value: {{ default "500" .Values.config.maxQueueSizeMB | quote }}
+            {{- if .Values.fleet.managerUrl }}
+            - name: MANAGER_URL
+              value: {{ .Values.fleet.managerUrl | quote }}
+            {{- end }}
+            {{- if .Values.fleet.apiSecret }}
+            - name: API_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: tag-publisher-worker-fleet-secret
+                  key: api-secret
+            {{- end }}
+          ports:
+            - containerPort: 8080
+              name: health
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: shard-data
+              mountPath: /data
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+  volumeClaimTemplates:
+    - metadata:
+        name: shard-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if .Values.shard.storageClass }}
+        storageClassName: {{ .Values.shard.storageClass }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.shard.storageSize | default "10Gi" }}
+{{- end }}

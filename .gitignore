@@ -1,0 +1,31 @@
+# Local Environment Variables
+.env
+*.env
+dev.env
+
+# Local Development Data
+dev-data/
+data/
+logs/
+backups/
+*.db
+*.db-shm
+*.db-wal
+.*version
+dev-values.yaml
+
+# Go Build Artifacts
+tag-publisher
+*.exe
+*.test
+*.out
+
+# OS & IDE Files
+.DS_Store
+.vscode/
+.idea/
+
+# Helm & K8s temporary files (if you test charts locally)
+*.tgz
+*.csv
+*.bash

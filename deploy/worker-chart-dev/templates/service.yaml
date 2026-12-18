@@ -1,0 +1,17 @@
+{{- include "tag-publisher-worker.validateFleetMode" . -}}
+{{- if ne (default "standalone" .Values.fleet.workerMode) "shard" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: svc-{{ .Chart.Name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    app: {{ .Chart.Name }}-pvc
+  ports:
+    - name: web-ui
+      port: 8080
+      targetPort: 8080
+      nodePort: {{ .Values.service.webNodePort }}
+{{- end }}

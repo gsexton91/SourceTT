@@ -1,0 +1,37 @@
+image:
+  repository: your-registry.example.com/tag-publisher-worker
+  tag: "v1.0.0" 
+  pullPolicy: Always
+
+service:
+  type: NodePort
+  webNodePort: 30080
+
+config:
+  configPath: "/data/config.db"
+  queuePath: "/data/queue.db"
+  webPort: "8080"
+  debugMode: "false"
+  maxQueueSizeMB: "500"
+
+fleet:
+  # Manager URL is optional for standalone mode.
+  # Required when workerMode is "managed" or "shard".
+  managerUrl: ""
+  # Architecture selection: "standalone", "managed", or "shard".
+  # If unset, templates default to "standalone".
+  workerMode: "standalone"
+  apiSecret: ""
+
+shard:
+  replicas: 3
+  storageClass: ""
+  storageSize: "10Gi"
+
+resources:
+  requests:
+    cpu: "500m"
+    memory: "128Mi"
+  limits:
+    cpu: "1000m"
+    memory: "256Mi"

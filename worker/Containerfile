@@ -1,0 +1,46 @@
+FROM golang:1.25.2-alpine3.22 AS builder
+
+RUN sed -i 's/https/http/g' /etc/apk/repositories && \
+    apk add --no-cache git
+RUN git config --global http.sslVerify false
+
+WORKDIR /app
+ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+
+ENV GOPROXY=direct
+ENV GOINSECURE=*
+ENV GOSUMDB=off
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+# Copy the shared package (which now includes the static UI files)
+COPY shared/ ./shared/
+COPY sparkplug_b/ ./sparkplug_b/
+
+# Copy worker source (no static folder needed here anymore)
+COPY worker/*.go ./worker/
+
+RUN go build -v -ldflags="-w -s" -o tag-publisher-worker ./worker
+
+
+FROM alpine:3.22
+WORKDIR /app
+
+RUN sed -i 's/https/http/g' /etc/apk/repositories && \
+    apk add --no-cache ca-certificates
+
+COPY --from=builder /app/tag-publisher-worker .
+
+RUN adduser -D workeruser
+
+RUN mkdir -p /data && chown -R workeruser:workeruser /data
+
+ENV CONFIG_PATH="/data/config.db"
+ENV QUEUE_PATH="/data/queue.db"
+
+EXPOSE 8080
+
+USER workeruser
+
+ENTRYPOINT ["/app/tag-publisher-worker"]

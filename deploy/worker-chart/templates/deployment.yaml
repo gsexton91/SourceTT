@@ -1,0 +1,78 @@
+{{- include "tag-publisher-worker.validateFleetMode" . -}}
+{{- if ne (default "standalone" .Values.fleet.workerMode) "shard" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tag-publisher-worker
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: tag-publisher-worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: tag-publisher-worker
+  template:
+    metadata:
+      labels:
+        app: tag-publisher-worker
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext: 
+        fsGroup: 1000
+        fsGroupChangePolicy: "OnRootMismatch"
+      volumes:
+        - name: tag-publisher-data-storage
+          persistentVolumeClaim:
+            claimName: tag-publisher-data-pvc
+      containers:
+        - name: tag-publisher-worker
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: CONFIG_PATH
+              value: {{ default "/data/config.db" .Values.config.configPath | quote }}
+            - name: QUEUE_PATH
+              value: {{ default "/data/queue.db" .Values.config.queuePath | quote }}
+            - name: WEB_PORT
+              value: {{ default "8080" .Values.config.webPort | quote }}
+            - name: DEBUG
+              value: {{ default "false" .Values.config.debugMode | quote }}         
+            - name: MAX_QUEUE_SIZE_MB
+              value: {{ default "500" .Values.config.maxQueueSizeMB | quote }}
+            - name: MANAGER_URL
+              value: {{ default "" .Values.fleet.managerUrl | quote }}
+            {{- if .Values.fleet.apiSecret }}
+            - name: API_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: tag-publisher-worker-fleet-secret
+                  key: api-secret
+            {{- end }}
+          ports:
+            - containerPort: 8080
+              name: web-ui
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: tag-publisher-data-storage
+              mountPath: /data
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+{{- end }}

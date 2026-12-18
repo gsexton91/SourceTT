@@ -1,0 +1,18 @@
+{{- include "tag-publisher-worker.validateFleetMode" . -}}
+{{- if eq (default "standalone" .Values.fleet.workerMode) "shard" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: tag-publisher-worker-shard
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: tag-publisher-worker-shard
+spec:
+  clusterIP: None
+  selector:
+    app: tag-publisher-worker-shard
+  ports:
+    - name: health
+      port: {{ default 8080 .Values.config.webPort }}
+      targetPort: 8080
+{{- end }}

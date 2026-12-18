@@ -1,0 +1,1510 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tag Publisher</title>
+    <script src="/js/vue.global.prod.js"></script>
+    <link rel="stylesheet" href="/css/base.css">
+    <link rel="stylesheet" href="/css/layout.css">
+    <link rel="stylesheet" href="/css/components.css">
+    <link rel="stylesheet" href="/css/manager.css">
+    <link rel="stylesheet" href="/css/worker.css">
+</head>
+
+<body>
+    <div id="app" v-cloak class="app-layout">
+
+        <!-- Toast Notification (shared between manager and worker) -->
+        <div v-if="notificationSystem?.currentToast?.value" class="toast-overlay" @click="notificationSystem.dismissToast()">
+            <div class="toast-container" :class="'toast-' + notificationSystem.currentToast.value.severity" @click.stop>
+                <div class="toast-header">
+                    <span class="toast-icon">{{ notificationSystem.currentToast.value.severity === 'critical' ? '🔴' : '🚨' }}</span>
+                    <span class="toast-title">{{ notificationSystem.currentToast.value.severity === 'critical' ? 'Critical Alert' : 'Alert' }}</span>
+                    <button class="toast-close" @click="notificationSystem.dismissToast()">✕</button>
+                </div>
+                <div class="toast-body">
+                    <div class="toast-source" v-if="notificationSystem.currentToast.value.workerName || notificationSystem.currentToast.value.source">
+                        {{ notificationSystem.currentToast.value.workerName || notificationSystem.currentToast.value.source }}
+                    </div>
+                    <div class="toast-message">{{ notificationSystem.currentToast.value.message }}</div>
+                </div>
+            </div>
+        </div>
+
+        <template v-if="appMode === 'manager'">
+            <div v-if="!isLoggedIn" class="login-overlay">
+                <div class="login-box">
+                    <h2>Tag Publisher Manager</h2>
+                    <div v-if="loginError" class="login-error">{{ loginError }}</div>
+                    <div class="form-group mb-16"><label>Username</label><input type="text" v-model="loginUsername" @keyup.enter="login" autofocus></div>
+                    <div class="form-group mb-20"><label>Password</label><input type="password" v-model="loginPassword" @keyup.enter="login"></div>
+                    <button class="btn btn-blue w-full" @click="login">Login</button>
+                </div>
+            </div>
+
+            <template v-else>
+                <div class="manager-root-wrapper">
+                    <header class="manager-global-header">
+                        <div class="flex-row-center gap-16">
+                            <button class="btn btn-slate relative btn-hamburger" @click.stop="isGlobalMenuOpen = !isGlobalMenuOpen" :title="isGlobalMenuOpen ? 'Close Menu' : 'Open Menu'">
+                                ☰
+                                <span v-if="!isGlobalMenuOpen && (pendingWorkers.length + notificationSystem.totalActiveCount.value) > 0" class="pending-badge-bubble" :class="{ 'bg-red': notificationSystem.hasCriticalOrAlert.value || pendingWorkers.length > 0, 'pulse': notificationSystem.criticalNotifications.value.length > 0 }">
+                                    {{ pendingWorkers.length + notificationSystem.totalActiveCount.value }}
+                                </span>
+                            </button>
+
+                            <div class="manager-brand-group cursor-pointer m-0" @click="selectDashboard">
+                                <span class="manager-brand-text text-slate-300 mr-10">TAG PUBLISHER MANAGER</span>
+                                <img src="/NAS-LOGO-WHITE-Copy-2.svg" alt="NAS Logo" class="manager-brand-logo" />
+                            </div>
+                        </div>
+                    </header>
+                    <div class="manager-main-wrapper">
+                        <!-- LEFT SIDEBAR -->
+                        <div class="global-sidebar" :class="{ 'collapsed': !isGlobalMenuOpen }">
+                            <div class="global-sidebar-inner" @click.stop>
+                                <div class="global-sidebar-content">
+
+                                    <div class="flex-row-between mb-16 mt-4">
+                                        <div class="text-slate-200 text-lg font-bold">
+                                            {{ currentUser ? ('👋 Hello, ' + currentUser.username) : '👋 Hello!' }}
+                                        </div>
+                                        <span class="text-red text-xs font-bold cursor-pointer link-logout" @click="logout(); isGlobalMenuOpen = false">
+                                            Logout
+                                        </span>
+                                    </div>
+
+                                    <!-- Actions Section -->
+                                    <div class="section-label flex-row-between pl-0 pr-0 mb-8 mt-4">Actions</div>
+                                    <div class="flex-col gap-8 mb-24 border-bottom-light pb-24">
+                                        <button class="btn btn-slate w-full" @click="createCluster(); isGlobalMenuOpen = false">
+                                            ➕ Create New Cluster
+                                        </button>
+                                        <button class="btn btn-slate w-full" :class="{ active: editorView === 'maintenance' }" @click="selectMaintenance(); isGlobalMenuOpen = false">
+                                            ⚙️ Maintenance
+                                        </button>
+                                    </div>
+
+                                    <!-- Notifications Section (grouped by severity, includes pending workers) -->
+                                    <template v-for="group in combinedGroupedNotifications" :key="group.severity">
+                                        <div class="mb-16">
+                                            <div class="section-label pl-0 pr-0 mb-12 w-full">
+                                                <div class="flex-row-center">
+                                                    <span :class="'text-' + group.severity">{{ group.icon }} {{ group.label }}</span>
+                                                    <span class="pending-badge-bubble pending-badge-inline m-0" :class="'bg-' + group.severity">
+                                                        {{ group.items.length }}
+                                                    </span>
+                                                </div>
+                                            </div>
+                                            <div v-for="n in group.items" :key="n.alertKey + (n.workerId || '')" class="notification-card mb-8" :class="group.class">
+                                                <div class="flex-row-between mb-4">
+                                                    <span class="text-xs text-slate-300">{{ n.workerName || n.source || 'System' }}</span>
+                                                    <div class="flex-row-center gap-4">
+                                                        <template v-if="n.isPendingWorker">
+                                                            <button class="btn btn-green btn-xs" @click="adoptWorker(n.pendingWorker); isGlobalMenuOpen = false">✓ Adopt</button>
+                                                        </template>
+                                                        <template v-else>
+                                                            <button v-if="notificationSystem.canSnooze(n)" class="btn-snooze" @click="snoozeNotification(n, 60)" title="Snooze 1h">💤</button>
+                                                            <button v-if="notificationSystem.canDismiss(n)" class="btn-dismiss" @click="dismissNotification(n)" title="Dismiss">✕</button>
+                                                        </template>
+                                                    </div>
+                                                </div>
+                                                <div class="text-sm text-white">{{ n.message }}</div>
+                                            </div>
+                                        </div>
+                                    </template>
+
+                                    <div v-if="pendingWorkers.length === 0 && notificationSystem.totalActiveCount.value === 0" class="text-slate-400 text-xs italic text-center mt-15">
+                                        No new notifications.
+                                    </div>
+
+                                </div>
+                            </div>
+                        </div>
+                        <div class="manager-workspace-area" :class="{ 'workspace-no-padding': selectedWorker || selectedPending || editorView === 'maintenance' }">
+
+                            <template v-if="!selectedWorker && !selectedPending && editorView !== 'maintenance'">
+                                <div class="dashboard-layout-wrapper p-24">
+
+
+
+                                    <div class="dashboard-main-content">
+
+                                        <header class="dashboard-controls flex-col w-full mb-32 gap-24">
+                                            <div class="flex-row-center justify-center w-full">
+                                                <div class="segmented-control-large">
+                                                    <button class="tab-all" :class="{ active: typeFilter === 'all' }" @click="typeFilter = 'all'">
+                                                        <span class="count">{{ fleetWorkers.length }}</span>
+                                                        <span class="label">All Workers</span>
+                                                    </button>
+                                                    <button class="tab-clusters" :class="{ active: typeFilter === 'clusters' }" @click="typeFilter = 'clusters'">
+                                                        <span class="count text-purple">{{ fleetClusters.length }}</span>
+                                                        <span class="label">Clusters</span>
+                                                    </button>
+                                                    <button class="tab-single" :class="{ active: typeFilter === 'single' }" @click="typeFilter = 'single'">
+                                                        <span class="count text-blue">{{ singleWorkers.length }}</span>
+                                                        <span class="label">Single</span>
+                                                    </button>
+                                                </div>
+                                            </div>
+                                            <div class="flex-row-center justify-center w-full">
+                                                <div class="segmented-control">
+                                                    <button :class="{ active: statusFilter === 'all' }" @click="statusFilter = 'all'">All Status</button>
+                                                    <button class="status-healthy" :class="{ active: statusFilter === 'healthy' }" @click="statusFilter = 'healthy'">Healthy</button>
+                                                    <button class="status-degraded" :class="{ active: statusFilter === 'degraded' }" @click="statusFilter = 'degraded'" :disabled="typeFilter === 'single'" title="Single workers cannot be degraded">Degraded</button>
+                                                    <button class="status-offline" :class="{ active: statusFilter === 'offline' }" @click="statusFilter = 'offline'">Offline</button>
+                                                </div>
+                                            </div>
+                                            <div class="flex-row-right">
+                                                <div class="search-wrapper">
+                                                    <span class="search-icon">🔍</span>
+                                                    <input v-model="workerSearch" placeholder="Search by name or ID..." class="input-medium search-input">
+                                                </div>
+
+                                                <div class="flex-row-center gap-16">
+                                                    <button class="btn btn-sm btn-outline btn-sort" @click="toggleSort">
+                                                        {{ sortOrder === 'asc' ? 'A-Z ↓' : 'Z-A ↑' }}
+                                                    </button>
+                                                </div>
+                                            </div>
+
+
+                                        </header>
+
+                                        <div class="worker-tiles-grid mb-24">
+
+                                            <template v-if="typeFilter === 'all' || typeFilter === 'clusters'">
+                                                <div v-for="item in displayedFleetClusters" :key="item.workerId" class="worker-tile-card border-cluster" :class="{'dropdown-active': activeClusterDialog === item.workerId}">
+
+                                                    <div class="flex-col flex-1">
+                                                        <div class="tile-header">
+                                                            <span class="tile-title text-truncate" :title="item.workerName">
+                                                                {{ item.workerName }}
+                                                            </span>
+                                                            <span class="font-bold text-xs" :class="getClusterHealth(item.workerId).class">
+                                                                {{ getClusterHealth(item.workerId).text }}
+                                                            </span>
+                                                        </div>
+
+                                                        <div class="tile-metrics-list flex-1 mb-0">
+                                                            <div class="tile-metric-item">
+                                                                <span>Total Enabled Tags:</span>
+                                                                <span class="tile-metric-value">{{ countTags(item) }}</span>
+                                                            </div>
+                                                            <div class="tile-metric-item">
+                                                                <span>Active Mappings:</span>
+                                                                <span class="tile-metric-value">{{ countActiveMappings(item) }}</span>
+                                                            </div>
+
+                                                            <div class="tile-metric-item relative">
+                                                                <span class="link-toggle" @click="activeClusterDialog = (activeClusterDialog === item.workerId ? null : item.workerId)">
+                                                                    {{ activeClusterDialog === item.workerId ? '▼ Hide Workers' : '▶ View Workers' }} ({{ fleetWorkers.filter(w => w.clusterId === item.workerId).length }})
+                                                                </span>
+
+                                                                <div v-if="activeClusterDialog === item.workerId" class="cluster-workers-overlay-list" @click.stop>
+
+                                                                    <div v-if="fleetWorkers.filter(w => w.clusterId === item.workerId).length === 0" class="text-center text-xs text-white w-full mb-4">
+                                                                        No workers assigned
+                                                                    </div>
+
+                                                                    <div class="flex-col w-full cluster-assigned-scroll-area">
+                                                                        <div v-for="worker in fleetWorkers.filter(w => w.clusterId === item.workerId)" :key="worker.workerId" class="assigned-worker-list-item">
+
+                                                                            <div class="flex-row-between w-full">
+                                                                                <span class="text-truncate font-bold text-white" :title="worker.workerName">{{ worker.workerName }}</span>
+                                                                                <span class="font-bold text-xs" :class="getWorkerHealth(worker).class">
+                                                                                    {{ getWorkerHealth(worker).text }}
+                                                                                </span>
+                                                                            </div>
+
+                                                                            <div class="flex-col gap-6 text-xs text-slate-400 mt-6">
+                                                                                <div class="flex-row-between">
+                                                                                    <span><span class="text-slate-300">Assigned Tags:</span> {{ countTags(worker) }}</span>
+                                                                                </div>
+                                                                                <div class="flex-row-between">
+                                                                                    <span><span class="text-slate-300">Active Mappings:</span> {{ countActiveMappings(worker) }}</span>
+                                                                                </div>
+                                                                                <div>
+                                                                                    <span class="text-slate-300">Queue Usage: </span>
+                                                                                    <span :class="{'text-red font-bold': worker.maxQueueMB > 0 && (worker.queueSizeMB / worker.maxQueueMB) >= 0.90, 'text-white': worker.queueSizeMB === 0}">
+                                                                                        {{ worker.maxQueueMB > 0 ? Math.round((worker.queueSizeMB / worker.maxQueueMB) * 100) : 0 }}%
+                                                                                        ({{ worker.queueSizeMB || 0 }} MB / {{ worker.maxQueueMB || 0 }} MB)
+                                                                                    </span>
+                                                                                </div>
+                                                                                <div class="flex-row-between text-slate-500 mt-4 border-top-dashed pt-5">
+                                                                                    <span>⏱️ Heartbeat: {{ formatTime(worker.lastHeartbeat) }}</span>
+                                                                                    <span class="link-toggle" @click.stop="openLogTailModal(worker)">📄 Logs</span>
+                                                                                </div>
+                                                                            </div>
+
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+                                                    <div class="tile-action-row mt-15 pt-15 border-top-light flex-row-between">
+                                                        <div class="flex-1"></div>
+                                                        <button class="btn btn-outline btn-xs" @click="selectWorker(item)">
+                                                            <span v-if="getClusterHealth(item.workerId).text === 'Degraded'" class="text-yellow mr-4">⚠️</span>
+                                                            ⚙️ Configure
+                                                        </button>
+                                                    </div>
+
+                                                </div>
+                                            </template>
+
+                                            <template v-if="typeFilter === 'all' || typeFilter === 'single'">
+                                                <div v-for="item in displayedFleetWorkers" :key="item.workerId" class="worker-tile-card" :class="'border-' + item.status">
+
+                                                    <div class="flex-col flex-1">
+                                                        <div class="tile-header">
+                                                            <span class="tile-title text-truncate" :title="item.workerName">
+                                                                {{ item.workerName }}
+                                                            </span>
+                                                            <span class="font-bold text-xs" :class="getWorkerHealth(item).class">
+                                                                {{ getWorkerHealth(item).text }}
+                                                            </span>
+                                                        </div>
+
+                                                        <div class="tile-metrics-list flex-1 mb-0">
+                                                            <div class="tile-metric-item">
+                                                                <span>Total Enabled Tags:</span>
+                                                                <span class="tile-metric-value">{{ countTags(item) }}</span>
+                                                            </div>
+                                                            <div class="tile-metric-item">
+                                                                <span>Active Mappings:</span>
+                                                                <span class="tile-metric-value">{{ countActiveMappings(item) }}</span>
+                                                            </div>
+
+                                                            <div class="tile-metric-item flex-col items-start">
+                                                                <span>S&F Usage: </span>
+                                                                <span class="tile-metric-value w-full text-right" :class="{'text-red': item.maxQueueMB > 0 && (item.queueSizeMB / item.maxQueueMB) >= 0.90, 'text-yellow': item.maxQueueMB > 0 && (item.queueSizeMB / item.maxQueueMB) >= 0.70}">
+                                                                    {{ item.maxQueueMB > 0 ? Math.round((item.queueSizeMB / item.maxQueueMB) * 100) : 0 }}%
+                                                                    <span class="text-xs text-white text-normal">({{ item.queueSizeMB || 0 }} MB / {{ item.maxQueueMB || 0 }} MB)</span>
+                                                                </span>
+                                                            </div>
+                                                            <div class="border-top-dashed gap-4 pt-5 mt-4 text-xs text-slate-450 text-truncate" :title="formatTime(item.lastHeartbeat)">
+                                                                ⏱️ Heartbeat: {{ formatTime(item.lastHeartbeat) }}
+                                                            </div>
+                                                        </div>
+
+                                                    </div>
+                                                    <div class="tile-action-row pt-15 mt-15 border-top-light flex-row-between">
+                                                        <button class="btn btn-outline btn-xs" @click="openLogTailModal(item)">
+                                                            <span v-if="workerHasActiveAlerts(item.workerId)" class="text-red mr-4">⚠️</span>
+                                                            📄 View Logs
+                                                        </button>
+                                                        <button class="btn btn-outline btn-xs" @click="selectWorker(item)">
+                                                            <span v-if="getWorkerHealth(item).text === 'Degraded'" class="text-yellow mr-4">⚠️</span>
+                                                            ⚙️ Configure
+                                                        </button>
+                                                    </div>
+
+                                                </div>
+                                            </template>
+                                        </div>
+
+                                        <div v-if="displayedFleetClusters.length === 0 && displayedFleetWorkers.length === 0" class="panel text-center text-white p-40 mt-24">
+                                            📊 No edge workers match your current filters.
+                                        </div>
+                                    </div>
+                                </div>
+                            </template>
+
+                            <template v-else-if="editorView === 'maintenance'">
+                                <div class="header flex-row-between">
+                                    <div class="flex-row-center">
+                                        <button class="btn btn-outline mr-15" @click="selectDashboard()">← Return to Dashboard</button>
+                                        <h2>Tag Publisher Fleet Maintenance</h2>
+                                    </div>
+                                </div>
+                                <div class="content p-24">
+                                    <div class="flex-col w-full gap-24">
+                                        <div class="panel">
+                                            <div class="panel-title">Account &amp; Security</div>
+                                            <div class="maintenance-bg mb-15">
+                                                <div class="grid grid-cols-2">
+                                                    <div>
+                                                        <label class="text-white">Your Username</label>
+                                                        <input v-model="selfNewUsername" placeholder="New username">
+                                                    </div>
+                                                    <div class="flex-row-center items-end gap-8">
+                                                        <button class="btn btn-blue" @click="changeOwnUsername">Update Username</button>
+                                                    </div>
+                                                    <div>
+                                                        <label class="text-white">Your New Password</label>
+                                                        <input type="password" v-model="selfNewPassword" placeholder="New password">
+                                                    </div>
+                                                    <div class="flex-row-center items-end gap-8">
+                                                        <button class="btn btn-blue" @click="changeOwnPassword">Update Password</button>
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div v-if="isSuperadmin" class="maintenance-bg mt-15">
+                                                <label class="maintenance-label mb-12">Create User</label>
+                                                <div class="grid grid-cols-3 mb-15">
+                                                    <div>
+                                                        <label class="text-white">Username</label>
+                                                        <input v-model="createUserUsername" placeholder="New username">
+                                                    </div>
+                                                    <div>
+                                                        <label class="text-white">Password</label>
+                                                        <input type="password" v-model="createUserPassword" placeholder="Temporary password">
+                                                    </div>
+                                                    <div>
+                                                        <label class="text-white">Role</label>
+                                                        <select v-model="createUserRole">
+                                                            <option value="viewer">viewer</option>
+                                                            <option value="admin">admin</option>
+                                                            <option value="superadmin">superadmin</option>
+                                                        </select>
+                                                    </div>
+                                                </div>
+                                                <div class="flex-row-center mb-20">
+                                                    <button class="btn btn-green" @click="superadminCreateUser">Create User</button>
+                                                </div>
+
+                                                <label class="maintenance-label mb-12">Superadmin User Credential Management</label>
+                                                <table class="table">
+                                                    <thead>
+                                                        <tr>
+                                                            <th>User</th>
+                                                            <th>Role</th>
+                                                            <th>Auth</th>
+                                                            <th>Username</th>
+                                                            <th>New Password</th>
+                                                            <th class="text-right">Actions</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody>
+                                                        <tr v-if="authUsers.length === 0">
+                                                            <td colspan="6" class="text-center text-white p-20">No users found.</td>
+                                                        </tr>
+                                                        <tr v-for="u in authUsers" :key="'mgr-user-' + u.id">
+                                                            <td>{{ u.username }}</td>
+                                                            <td>{{ u.role }}</td>
+                                                            <td>{{ u.authType || 'local' }}</td>
+                                                            <td><input v-model="superadminUsernameDrafts[u.id]" placeholder="Username"></td>
+                                                            <td><input type="password" v-model="superadminPasswordDrafts[u.id]" placeholder="New password"></td>
+                                                            <td class="text-right">
+                                                                <div class="action-btn-group">
+                                                                    <button class="btn btn-outline btn-xs" @click="superadminChangeUsername(u.id)">Save Username</button>
+                                                                    <button class="btn btn-blue btn-xs" @click="superadminChangePassword(u.id)">Save Password</button>
+                                                                    <button class="btn btn-danger btn-xs" :disabled="currentUser && currentUser.id === u.id" @click="superadminDeleteUser(u.id, u.username)">Delete</button>
+                                                                </div>
+                                                            </td>
+                                                        </tr>
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                        </div>
+
+                                        <div class="panel">
+                                            <div class="panel-title">Manager System Logs</div>
+                                            <div class="text-white mb-15 text-xs">Live logs from the Tag Publisher Manager instance. Files older than 3 days are automatically removed by the system.</div>
+
+                                            <div v-if="managerLogs.length === 0" class="text-white text-xs italic">No system logs available yet.</div>
+
+                                            <div class="flex-row-center flex-wrap gap-8">
+                                                <button v-for="logFile in managerLogs" :key="logFile" @click="viewManagerLog(logFile)" class="btn btn-outline btn-xs flex-row-center">
+                                                    📄 {{ logFile.replace('manager-', '').replace('.log', '') }}
+                                                </button>
+                                            </div>
+                                        </div>
+                                        <div class="panel">
+                                            <div class="panel-title flex-row-between">
+                                                Manager Database Backup
+                                                <button @click="createManagerBackup" class="btn btn-green" :disabled="backupBusy || !canManageFleetBackups">{{ backupBusy ? 'Backing Up...' : 'Backup Fleet Db Now'}}</button>
+                                            </div>
+                                            <div class="maintenance-bg">
+                                                <div class="mb-12">
+                                                    <label class="maintenance-label">Automated Fleet DB Backups</label>
+                                                    <div class="maintenance-options-row">
+                                                        <label class="checkbox-label text-white"><input type="checkbox" v-model="backupConfig.daily" @change="saveManagerBackupConfig" class="checkbox-inline" :disabled="!canManageFleetBackups"> Daily</label>
+                                                        <label class="checkbox-label text-white"><input type="checkbox" v-model="backupConfig.weekly" @change="saveManagerBackupConfig" class="checkbox-inline" :disabled="!canManageFleetBackups"> Weekly</label>
+                                                        <label class="checkbox-label text-white"><input type="checkbox" v-model="backupConfig.monthly" @change="saveManagerBackupConfig" class="checkbox-inline" :disabled="!canManageFleetBackups"> Monthly</label>
+                                                    </div>
+                                                </div>
+                                                <div class="max-w-220">
+                                                    <label class="text-white">Scheduled Backups Retention</label>
+                                                    <input type="number" v-model.number="backupConfig.keepCount" @change="saveManagerBackupConfig" min="1" max="100" :disabled="!canManageFleetBackups">
+                                                </div>
+                                            </div>
+
+                                            <table class="table">
+                                                <thead>
+                                                    <tr>
+                                                        <th>Backup Filename</th>
+                                                        <th class="w-110">Type</th>
+                                                        <th class="text-right w-260">Actions</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    <tr v-if="availableBackups.length === 0">
+                                                        <td colspan="3" class="text-center text-white p-20">No data backups found. Click "Backup Fleet Database Now" to generate a recovery target.</td>
+                                                    </tr>
+                                                    <tr v-for="b in availableBackups" :key="b">
+                                                        <td class="font-mono text-xs">{{ b }}</td>
+                                                        <td>
+                                                            <span v-if="b.startsWith('manual')" class="backup-badge-manual">Manual</span>
+                                                            <span v-else-if="b.startsWith('daily')" class="backup-badge-daily">Daily</span>
+                                                            <span v-else-if="b.startsWith('weekly')" class="backup-badge-weekly">Weekly</span>
+                                                            <span v-else-if="b.startsWith('monthly')" class="backup-badge-monthly">Monthly</span>
+                                                            <span v-else class="text-white">System</span>
+                                                        </td>
+                                                        <td class="text-right">
+                                                            <div class="action-btn-group">
+                                                                <button @click="downloadManagerBackup(b)" class="btn btn-outline btn-xs">Download</button>
+                                                                <button @click="restoreManagerBackup(b)" class="btn btn-blue btn-xs" :disabled="!canManageFleetBackups">Restore</button>
+                                                                <button @click="deleteManagerBackup(b)" class="btn btn-red btn-xs" :disabled="!canManageFleetBackups">Delete</button>
+                                                            </div>
+                                                        </td>
+                                                    </tr>
+                                                </tbody>
+                                            </table>
+                                            <hr class="divider-full w-full">
+                                            <div>
+                                                <label class="text-white">Upload and restore external fleet.db file</label>
+                                                <input type="file" ref="managerDbRestore" class="hidden" accept=".db" @change="uploadManagerDB" :disabled="!canManageFleetBackups">
+                                                <div><button @click="$refs.managerDbRestore.click()" class="btn btn-outline w-auto" :disabled="!canManageFleetBackups">📤 Upload Fleet DB Snapshot (.db)</button></div>
+                                            </div>
+                                        </div>
+
+                                        <div class="panel">
+                                            <div class="panel-title flex-row-between">
+                                                Global Worker Template Backups
+                                            </div>
+                                            <div class="maintenance-bg">
+                                                <div class="mb-12">
+                                                    <label class="maintenance-label">Default Automated Worker Backups (.json.gz)</label>
+                                                    <div class="text-white text-xs mt-4 mb-12">These defaults apply to all edge workers unless they have a specific override enabled in their configuration panel.</div>
+                                                    <div class="maintenance-options-row">
+                                                        <label class="checkbox-label text-white"><input type="checkbox" v-model="globalWorkerBackupConfig.daily" @change="saveGlobalWorkerBackupConfig" class="checkbox-inline" :disabled="!canManageFleetBackups"> Daily</label>
+                                                        <label class="checkbox-label text-white"><input type="checkbox" v-model="globalWorkerBackupConfig.weekly" @change="saveGlobalWorkerBackupConfig" class="checkbox-inline" :disabled="!canManageFleetBackups"> Weekly</label>
+                                                        <label class="checkbox-label text-white"><input type="checkbox" v-model="globalWorkerBackupConfig.monthly" @change="saveGlobalWorkerBackupConfig" class="checkbox-inline" :disabled="!canManageFleetBackups"> Monthly</label>
+                                                    </div>
+                                                </div>
+                                                <div class="max-w-220">
+                                                    <label class="text-white">Retention (Per Worker)</label>
+                                                    <input type="number" v-model.number="globalWorkerBackupConfig.keepCount" @change="saveGlobalWorkerBackupConfig" min="1" max="100" :disabled="!canManageFleetBackups">
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </template>
+
+                            <template v-else-if="selectedPending">
+                                <div class="header flex-row-between">
+                                    <div class="flex-row-center">
+                                        <button class="btn btn-outline mr-15" @click="selectDashboard()">← Cancel &amp; Back</button>
+                                        <h2>❓ Secure Deployment Queue / {{ selectedPending.workerName || 'Unknown Worker' }}</h2>
+                                    </div>
+                                </div>
+                                <div class="content p-24">
+                                    <div class="panel">
+                                        <div class="panel-title">Pending Encryption Core Exchange Verification</div>
+                                        <div class="panel-body">
+                                            <div class="form-row">
+                                                <div class="form-group"><label>Hardware Worker UUID Identification String</label><input type="text" :value="selectedPending.workerId" readonly></div>
+                                            </div>
+                                            <div class="mt-20"><button class="btn btn-green" @click="adoptWorker(selectedPending)">✓ Authorize Worker Infrastructure Adoption</button></div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </template>
+
+                            <template v-else-if="selectedWorker">
+                                <div class="editor-layout">
+                                    <div class="secondary-sidebar">
+                                        <div class="sidebar-brand">
+                                            <div class="brand-row">
+                                                <span class="brand-title text-white">WORKER CONFIGURATION</span>
+                                            </div>
+                                            <button class="btn btn-slate w-full mt-15" @click="selectDashboard()">← Return to Dashboard</button>
+                                        </div>
+                                        <div class="sidebar-scroll flex-1-auto">
+                                            <div class="sidebar-section">
+                                                <div class="section-label flex-row-between">PLCs <button class="btn btn-sm btn-outline table-btn-small" @click="addPLC()">+</button></div>
+                                                <div v-for="(plc, idx) in workerConfig.plcs" :key="'plc-'+idx" class="tree-item" :class="{ active: editorView === 'plc' && editorIdx === idx }" @click="editPLC(idx)" :title="plc.name || 'Unnamed PLC'">
+                                                    🎛️ {{ plc.name || 'Unnamed PLC' }}<span v-if="plcHasBadTags(plc.name)" class="text-yellow ml-4">⚠️</span>
+                                                </div>
+                                            </div>
+                                            <div class="sidebar-section">
+                                                <div class="section-label flex-row-between">Agents <button class="btn btn-sm btn-outline table-btn-small" @click="addAgent()">+</button></div>
+                                                <div v-for="(agent, idx) in workerConfig.agents" :key="'agent-'+idx" class="tree-item" :class="{ active: editorView === 'agent' && editorIdx === idx }" @click="editAgent(idx)" :title="agent.name || 'Unnamed Agent'">📡 {{ agent.name || 'Unnamed Agent' }}</div>
+                                            </div>
+                                        </div>
+                                        <div class="sidebar-footer">
+
+                                            <button v-if="syncState === 'precalculating'" class="btn btn-slate w-full" disabled>
+                                                ⏳ Precalculating Shards...
+                                            </button>
+
+                                            <button v-else-if="isSaving" class="btn btn-slate w-full" disabled>
+                                                ⏳ Staging Config Payload...
+                                            </button>
+
+                                            <button v-else-if="isDirty" class="btn btn-blue w-full" :disabled="!canEditWorkerTemplates" @click="saveAndPushConfig(); syncState = 'queued'">
+                                                💾 Save Configuration (Draft)
+                                            </button>
+
+                                            <button v-else-if="syncState === 'queued'" class="btn btn-slate w-full" disabled>
+                                                ⏳ Config queued... Awaiting Worker Apply
+                                            </button>
+
+                                            <div v-else class="w-full text-center disable-select sync-status-synced">
+                                                ✅ Config Synced
+                                            </div>
+
+                                        </div>
+                                    </div>
+
+                                    <div class="editor-main-workspace" @input="updateDirtyState" @change="updateDirtyState" @click="$event.target.closest('button') && updateDirtyState()">
+                                        <div class="header flex-row-between">
+                                            <div class="flex-row-center">
+                                                <button v-if="editorView !== ''" class="btn btn-outline mr-15" @click="editorView = ''">← Worker Overview</button>
+                                                <h2 v-if="!selectedWorker.isCluster">Editing Worker Template: <span class="text-blue">{{ selectedWorker.workerName }}</span> <span v-if="editorView === 'plc' && activePLC"> / {{ activePLC.name }}</span><span v-if="editorView === 'agent' && activeAgent"> / {{ activeAgent.name }}</span></h2>
+                                                <h2 v-else>Editing Cluster Template: <span class="text-blue">{{ selectedWorker.workerName }}</span> <span v-if="editorView === 'plc' && activePLC"> / {{ activePLC.name }}</span><span v-if="editorView === 'agent' && activeAgent"> / {{ activeAgent.name }}</span></h2>
+                                            </div>
+                                        </div>
+                                        <div class="content editor-main-content p-24">
+
+                                            <div v-if="!editorView" class="editor-container">
+                                                <div class="header flex-col mb-20 pb-15 border-bottom-light items-start gap-4">
+                                                    <h2 class="text-xl m-0 flex-row-center gap-8">
+                                                        <span>📋</span> {{ selectedWorker.isCluster ? 'Cluster Overview' : 'Worker Overview' }}
+                                                    </h2>
+                                                    <div class="text-white text-xs">Manage edge assignments, template parameters, backups, and live system logs.</div>
+                                                </div>
+
+                                                <div class="panel">
+                                                    <div class="panel-title">{{ selectedWorker.isCluster ? 'Cluster Details' : 'Worker Details' }}</div>
+                                                    <div class="grid">
+                                                        <div>
+                                                            <label v-if="selectedWorker.isCluster" class="details-label">Cluster Name</label>
+                                                            <label v-else class="details-label">Worker Name</label>
+                                                            <div v-if="renameEditingWorkerId !== selectedWorker.workerId" class="client-id-display" title="Click to edit" @click="startRenameWorker(selectedWorker)">
+                                                                {{ selectedWorker.workerName }} <span class="edit-hint">✎</span>
+                                                            </div>
+                                                            <div v-else class="flex-row-gap-10">
+                                                                <input v-model="renameDraft" @keyup.enter="saveRenameWorker(selectedWorker)" @keyup.esc="cancelRenameWorker" class="flex-1" autofocus>
+                                                                <button class="btn btn-green btn-xs" @click="saveRenameWorker(selectedWorker)" :disabled="renameSaving" title="Save Name">✓</button>
+                                                                <button class="btn btn-outline btn-xs" @click="cancelRenameWorker" title="Cancel">✕</button>
+                                                            </div>
+                                                        </div>
+                                                        <div>
+                                                            <label v-if="selectedWorker.isCluster" class="details-label">Cluster ID</label>
+                                                            <label v-else class="details-label">Worker ID</label>
+                                                            <div class="client-id-display">{{ selectedWorker.workerId || 'N/A' }}</div>
+                                                        </div>
+                                                        <div>
+                                                            <label class="details-label">Join ID</label>
+                                                            <div class="client-id-display">{{ selectedWorker.joinId || 'N/A' }}</div>
+                                                        </div>
+                                                        <div>
+                                                            <label class="details-label">Configuration Hash</label>
+                                                            <div class="client-id-display">{{ selectedWorker.configHash || 'N/A' }}</div>
+                                                        </div>
+
+                                                        <div v-if="!selectedWorker.isCluster">
+                                                            <label class="details-label">Tags Assigned</label>
+                                                            <div class="client-id-display">{{ countTags(selectedWorker) }}</div>
+                                                        </div>
+
+                                                        <div v-if="!selectedWorker.isCluster">
+                                                            <label class="details-label">S&F Usage</label>
+                                                            <div class="client-id-display" :class="{'text-red font-bold': selectedWorker.maxQueueMB > 0 && (selectedWorker.queueSizeMB / selectedWorker.maxQueueMB) >= 0.90}">
+                                                                {{ selectedWorker.maxQueueMB > 0 ? Math.round((selectedWorker.queueSizeMB / selectedWorker.maxQueueMB) * 100) : 0 }}%
+                                                                <span class="text-slate-400 ml-4">({{ selectedWorker.queueSizeMB || 0 }} MB / {{ selectedWorker.maxQueueMB || 0 }} MB)</span>
+                                                            </div>
+                                                        </div>
+
+                                                        <div v-if="!selectedWorker.isCluster">
+                                                            <label class="details-label">Last Heartbeat</label>
+                                                            <div class="client-id-display font-mono text-xs">{{ formatTime(selectedWorker.lastHeartbeat) }}</div>
+                                                        </div>
+
+                                                    </div>
+
+                                                    <div v-if="selectedWorker.isCluster">
+                                                        <div class="mt-20 pt-15 border-top-light">
+                                                            <div class="flex-row-between w-full mb-12">
+                                                                <label class="assigned-workers-label">Assigned Workers</label>
+
+                                                                <div class="relative">
+                                                                    <button class="btn btn-xs  btn-add-worker" @click="activeClusterAddMenu = (activeClusterAddMenu === selectedWorker.workerId) ? null : selectedWorker.workerId" title="Add Single Worker to Cluster">➕ Add Worker</button>
+                                                                    <div v-if="activeClusterAddMenu === selectedWorker.workerId" class="dropdown-menu">
+                                                                        <div v-if="singleWorkers.length === 0" class="dropdown-empty">No single workers available</div>
+                                                                        <div v-for="w in singleWorkers" :key="w.workerId" class="dropdown-item" @click="confirmAddWorkerToCluster(w, selectedWorker); activeClusterAddMenu = null">{{ w.workerName }}</div>
+                                                                    </div>
+                                                                </div>
+                                                            </div>
+
+                                                            <div v-if="fleetWorkers.filter(w => w.clusterId === selectedWorker.workerId).length === 0" class="text-white text-xs mt-4">
+                                                                No active edge workers are currently assigned to this cluster.
+                                                            </div>
+
+                                                            <div class="flex-col mt-8 gap-8">
+                                                                <div v-for="worker in fleetWorkers.filter(w => w.clusterId === selectedWorker.workerId)" :key="worker.workerId" class="cluster-worker-accordion" @click="toggleClusterWorker(worker.workerId)">
+
+                                                                    <div class="cluster-worker-header">
+                                                                        <div class="cluster-worker-name-group">
+                                                                            <span :class="'status-dot m-0 status-' + worker.status"></span>
+
+                                                                            <div v-if="renameEditingWorkerId !== worker.workerId" class="cluster-worker-name-display" title="Click to edit name" @click.stop="startRenameWorker(worker)">
+                                                                                <span class="assigned-panel-worker-name">{{ worker.workerName }}</span>
+                                                                                <span class="edit-hint">✎</span>
+                                                                            </div>
+
+                                                                            <div v-else class="cluster-worker-rename-row" @click.stop>
+                                                                                <input v-model="renameDraft" @keyup.enter="saveRenameWorker(worker)" @keyup.esc="cancelRenameWorker" class="input-small flex-1" autofocus>
+                                                                                <button class="btn btn-green btn-xs" @click="saveRenameWorker(worker)" :disabled="renameSaving" title="Save Name">✓</button>
+                                                                                <button class="btn btn-outline btn-xs" @click="cancelRenameWorker" title="Cancel">✕</button>
+                                                                            </div>
+                                                                        </div>
+
+                                                                        <div>
+                                                                            <button class="btn btn-red btn-xs" @click.stop="confirmRemoveWorkerFromCluster(worker, selectedWorker)" title="Detach Worker from Cluster">Detach</button>
+                                                                        </div>
+                                                                    </div>
+
+                                                                    <div v-if="expandedClusterWorkerId === worker.workerId" class="cluster-worker-body" @click.stop>
+                                                                        <div class="grid grid-cols-2 w-full">
+                                                                            <div>
+                                                                                <div class="cluster-worker-stat-label">Worker ID</div>
+                                                                                <div class="cluster-worker-stat-value">{{ worker.workerId }}</div>
+                                                                            </div>
+                                                                            <div>
+                                                                                <div class="cluster-worker-stat-label">Join ID</div>
+                                                                                <div class="cluster-worker-stat-value">{{ worker.joinId || 'N/A' }}</div>
+                                                                            </div>
+                                                                            <div>
+                                                                                <div class="cluster-worker-stat-label">Config Hash (Shard)</div>
+                                                                                <div class="cluster-worker-stat-value">{{ worker.configHash || 'N/A' }}</div>
+                                                                            </div>
+                                                                            <div>
+                                                                                <div class="cluster-worker-stat-label">Tags Assigned</div>
+                                                                                <div class="cluster-worker-stat-value">{{ countTags(worker) }}</div>
+                                                                            </div>
+                                                                            <div>
+                                                                                <div class="cluster-worker-stat-label">S&F Usage</div>
+                                                                                <div class="cluster-worker-stat-value" :class="{'text-red': worker.maxQueueMB > 0 && (worker.queueSizeMB / worker.maxQueueMB) >= 0.90}">
+                                                                                    {{ worker.maxQueueMB > 0 ? Math.round((worker.queueSizeMB / worker.maxQueueMB) * 100) : 0 }}% <span class="text-white text-xs">({{ worker.queueSizeMB || 0 }} MB / {{ worker.maxQueueMB || 0 }} MB)</span>
+                                                                                </div>
+                                                                            </div>
+                                                                            <div>
+                                                                                <div class="cluster-worker-stat-label">Last Heartbeat</div>
+                                                                                <div class="cluster-worker-stat-value">{{ formatTime(worker.lastHeartbeat) }}</div>
+                                                                            </div>
+                                                                        </div>
+
+                                                                        <div class="mt-15 pt-15 border-top-light w-full">
+                                                                            <div class="cluster-worker-stat-label mb-8">Remote System Logs</div>
+                                                                            <div v-if="workerLogs.length === 0" class="text-white text-xs italic">No remote logs have streamed for this worker yet.</div>
+                                                                            <div class="flex-row-center flex-wrap gap-8">
+                                                                                <button v-for="logFile in workerLogs" :key="logFile" @click.stop="viewWorkerLog(logFile)" class="btn btn-outline btn-xs flex-row-center">
+                                                                                    📄 {{ logFile.replace('worker-', '').replace('.log', '') }}
+                                                                                </button>
+                                                                            </div>
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                        <div class="mt-20 pt-15 border-top-light">
+                                                            <button @click="deleteCluster" class="btn btn-red" :disabled="!canEditWorkerTemplates">🗑️ Delete Cluster</button>
+                                                        </div>
+                                                    </div>
+
+                                                    <div v-else>
+                                                        <div class="mt-20 pt-15 border-top-light">
+                                                            <label class="assigned-workers-label mb-8">Remote System Logs</label>
+                                                            <div class="text-white mb-12 text-xs">Live logs streamed from the edge worker. Files are rotated daily and stored securely on the Tag Publisher Manager.</div>
+
+                                                            <div v-if="workerLogs.length === 0" class="text-white text-xs italic">No remote logs have streamed for this worker yet.</div>
+
+                                                            <div class="flex-row-center flex-wrap gap-8">
+                                                                <button v-for="logFile in workerLogs" :key="logFile" @click="viewWorkerLog(logFile)" class="btn btn-outline btn-xs flex-row-center">
+                                                                    📄 {{ logFile.replace('worker-', '').replace('.log', '') }}
+                                                                </button>
+                                                            </div>
+                                                        </div>
+
+                                                        <div class="mt-20 pt-15 border-top-light">
+                                                            <button @click="removeWorker" class="btn btn-red" :disabled="!canEditWorkerTemplates">🗑️ Remove Worker from Fleet</button>
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                <div class="panel">
+                                                    <div class="panel-title">
+                                                        <span>💾 Automated Configuration Backups</span>
+                                                        <button @click="createWorkerBackup" class="btn btn-sm btn-green" :disabled="workerBackupBusy || !canManageWorkerBackups">{{ workerBackupBusy ? 'Backing Up...' : 'Backup Now' }}</button>
+                                                    </div>
+                                                    <p class="template-card-desc">Configurations are automatically archived as highly-compressed <span class="font-mono">.json.gz</span> payloads based on the Manager's global schedule.</p>
+
+                                                    <div class="maintenance-bg mt-15">
+                                                        <label class="checkbox-label font-bold text-white">
+                                                            <input type="checkbox" v-model="workerBackupConfig.overrideGlobal" @change="saveWorkerBackupConfig" class="checkbox-inline" :disabled="!canManageWorkerBackups">
+                                                            Override Global Worker Backup Schedule
+                                                        </label>
+                                                        <div v-if="workerBackupConfig.overrideGlobal" class="mt-12 indented-settings-block">
+                                                            <div class="maintenance-options-row">
+                                                                <label class="checkbox-label text-white"><input type="checkbox" v-model="workerBackupConfig.daily" @change="saveWorkerBackupConfig" class="checkbox-inline" :disabled="!canManageWorkerBackups"> Daily</label>
+                                                                <label class="checkbox-label text-white"><input type="checkbox" v-model="workerBackupConfig.weekly" @change="saveWorkerBackupConfig" class="checkbox-inline" :disabled="!canManageWorkerBackups"> Weekly</label>
+                                                                <label class="checkbox-label text-white"><input type="checkbox" v-model="workerBackupConfig.monthly" @change="saveWorkerBackupConfig" class="checkbox-inline" :disabled="!canManageWorkerBackups"> Monthly</label>
+                                                            </div>
+                                                            <div class="max-w-220 mt-12">
+                                                                <label class="text-white">Retention (This Worker Only)</label>
+                                                                <input type="number" v-model.number="workerBackupConfig.keepCount" @change="saveWorkerBackupConfig" min="1" max="100" :disabled="!canManageWorkerBackups">
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+                                                    <table class="table mt-15">
+                                                        <thead>
+                                                            <tr>
+                                                                <th>Backup Filename</th>
+                                                                <th class="w-110">Type</th>
+                                                                <th class="text-right w-260">Actions</th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody>
+                                                            <tr v-if="workerBackups.length === 0">
+                                                                <td colspan="3" class="text-center text-white p-20">No backups found for this worker.</td>
+                                                            </tr>
+                                                            <tr v-for="b in workerBackups" :key="b">
+                                                                <td class="font-mono text-xs">{{ b }}</td>
+                                                                <td>
+                                                                    <span v-if="b.startsWith('manual')" class="backup-badge-manual">Manual</span>
+                                                                    <span v-else-if="b.startsWith('daily')" class="backup-badge-daily">Daily</span>
+                                                                    <span v-else-if="b.startsWith('weekly')" class="backup-badge-weekly">Weekly</span>
+                                                                    <span v-else-if="b.startsWith('monthly')" class="backup-badge-monthly">Monthly</span>
+                                                                    <span v-else class="text-white">System</span>
+                                                                </td>
+                                                                <td class="text-right">
+                                                                    <div class="action-btn-group">
+                                                                        <button @click="downloadWorkerBackup(b)" class="btn btn-outline btn-xs">Download</button>
+                                                                        <button @click="restoreWorkerBackup(b)" class="btn btn-blue btn-xs" :disabled="isWorkerRestoreDisabled || !canManageWorkerBackups" :title="isWorkerRestoreDisabled ? 'Save/push or wait for edge apply before restoring.' : 'Restore this backup'">Restore</button>
+                                                                        <button @click="deleteWorkerBackup(b)" class="btn btn-red btn-xs" :disabled="!canManageWorkerBackups">Delete</button>
+                                                                    </div>
+                                                                </td>
+                                                            </tr>
+                                                        </tbody>
+                                                    </table>
+
+                                                    <div class="flex-row-between mt-20 pt-15 border-top-light">
+                                                        <span class="text-xs text-white">Need an uncompressed backup? Export a standard .json file manually.</span>
+                                                        <div class="flex-row-gap-10">
+                                                            <button @click="exportWorkerConfigJson" class="btn btn-outline">📤 Export .json</button>
+                                                        </div>
+                                                    </div>
+                                                    <div class="flex-row-between mt-20 pt-15 border-top-light">
+                                                        <span class="text-xs text-white">Import a .json file or .json.gz backup configuration file.</span>
+                                                        <div class="flex-row-gap-10">
+                                                            <input type="file" ref="workerTemplateImport" class="hidden" accept=".json,.json.gz" @change="importWorkerConfigJson" :disabled="!canEditWorkerTemplates">
+                                                            <button @click="$refs.workerTemplateImport.click()" class="btn btn-outline" :disabled="!canEditWorkerTemplates">📥 Import Configuration</button>
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                <div class="panel">
+                                                    <div class="panel-title">Data Cleanup Optimization Tools</div>
+                                                    <button @click="cleanUpDuplicates" class="btn btn-outline w-auto" :disabled="!canEditWorkerTemplates">🧹 Clean Up Duplicate Values</button>
+                                                </div>
+                                            </div>
+
+                                            <plc-editor v-else-if="editorView === 'plc' && activePLC" :plc="activePLC" :managed="false" :live-status="liveStatus" @delete="deletePLC()"></plc-editor>
+                                            <agent-editor v-else-if="editorView === 'agent' && activeAgent" :agent="activeAgent" :managed="false" :plcs="workerConfig.plcs" :max-queue-mb="0" @delete="deleteAgent()"></agent-editor>
+
+                                        </div>
+                                    </div>
+                                </div>
+                            </template>
+
+                        </div>
+                    </div>
+
+                    <!-- Log Tail Modal -->
+                    <div v-if="logTailModalOpen" class="modal-overlay" @click.self="closeLogTailModal">
+                        <div class="modal-content modal-large">
+                            <div class="modal-header">
+                                <h3>📄 Logs: {{ logTailWorkerName }}</h3>
+                                <button class="btn-close" @click="closeLogTailModal">✕</button>
+                            </div>
+                            <div class="modal-body">
+                                <div class="text-slate-400 text-xs mb-12 italic">
+                                    Showing last 500 lines of logs, more logs available on worker details page.
+                                </div>
+                                <div v-if="logTailLoading" class="text-center p-24">
+                                    <div class="loading-spinner"></div>
+                                    <div class="text-slate-300 mt-12">Loading logs...</div>
+                                </div>
+                                <pre v-else class="log-tail-content">{{ logTailContent }}</pre>
+                            </div>
+                        </div>
+                    </div>
+
+            </template>
+        </template>
+
+        <template v-else-if="appMode === 'worker'">
+            <!-- Worker Login Overlay -->
+            <div v-if="authEnabled && !isLoggedIn" class="login-overlay">
+                <div class="login-box">
+                    <h2>Tag Publisher Worker</h2>
+                    <div v-if="loginError" class="login-error">{{ loginError }}</div>
+                    <div class="form-group mb-16"><label>Username</label><input type="text" v-model="loginUsername" @keyup.enter="login" autofocus></div>
+                    <div class="form-group mb-20"><label>Password</label><input type="password" v-model="loginPassword" @keyup.enter="login"></div>
+                    <button class="btn btn-blue w-full" @click="login">Login</button>
+                </div>
+            </div>
+
+            <template v-else>
+                <div class="manager-root-wrapper">
+                    <!-- Header with hamburger -->
+                    <header class="manager-global-header">
+                        <div class="flex-row-center gap-16">
+                            <button class="btn btn-slate relative btn-hamburger" @click.stop="isGlobalMenuOpen = !isGlobalMenuOpen" :title="isGlobalMenuOpen ? 'Close Menu' : 'Open Menu'">
+                                ☰
+                                <span v-if="!isGlobalMenuOpen && notificationSystem.totalActiveCount.value > 0" class="pending-badge-bubble" :class="{ 'bg-red': notificationSystem.hasCriticalOrAlert.value, 'pulse': notificationSystem.criticalNotifications.value.length > 0 }">
+                                    {{ notificationSystem.totalActiveCount.value }}
+                                </span>
+                            </button>
+                            <div class="manager-brand-group cursor-pointer m-0" @click="selectedType = ''">
+                                <span class="manager-brand-text text-slate-300 mr-10">{{ workerName }}</span>
+                                <img src="/NAS-LOGO-WHITE-Copy-2.svg" alt="NAS Logo" class="manager-brand-logo" />
+                            </div>
+                        </div>
+                        <div v-if="managedMode" class="managed-badge m-0">🔒 Managed</div>
+                    </header>
+
+                    <div class="manager-main-wrapper">
+                        <!-- Collapsible Sidebar -->
+                        <div class="global-sidebar" :class="{ 'collapsed': !isGlobalMenuOpen }">
+                            <div class="global-sidebar-inner" @click.stop>
+                                <div class="global-sidebar-content">
+                                    <div class="flex-row-between mb-16 mt-4">
+                                        <div class="text-slate-200 text-lg font-bold">
+                                            {{ authEnabled && currentUser ? ('👋 Hello, ' + currentUser.username) : '👋 Hello!' }}
+                                        </div>
+                                        <span v-if="authEnabled && isLoggedIn" class="text-red text-xs font-bold cursor-pointer link-logout" @click="logout(); isGlobalMenuOpen = false">
+                                            Logout
+                                        </span>
+                                    </div>
+
+                                    <div class="section-label flex-row-between pl-0 pr-0 mb-8 mt-4">Notifications</div>
+                                    <div class="flex-col gap-8 mb-24 border-bottom-light pb-24">
+                                        <!-- Notifications Section (grouped by severity) -->
+                                        <template v-for="group in notificationSystem.groupedNotifications.value" :key="group.severity">
+                                            <div class="mb-8">
+                                                <div class="section-label pl-0 pr-0 mb-8 w-full text-sm">
+                                                    <div class="flex-row-center">
+                                                        <span :class="'text-' + group.severity">{{ group.icon }} {{ group.label }}</span>
+                                                        <span class="pending-badge-bubble pending-badge-inline m-0" :class="'bg-' + group.severity" style="font-size: 9px; height: 16px; min-width: 16px;">
+                                                            {{ group.items.length }}
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                                <div v-for="n in group.items" :key="n.alertKey" class="notification-card mb-6" :class="group.class">
+                                                    <div class="flex-row-between mb-4">
+                                                        <span class="text-xs text-slate-300">{{ n.source || 'Worker' }}</span>
+                                                        <div class="flex-row-center gap-4">
+                                                            <button v-if="notificationSystem.canSnooze(n)" class="btn-snooze" @click="snoozeNotification(n, 60)" title="Snooze 1h">💤</button>
+                                                            <button v-if="notificationSystem.canDismiss(n)" class="btn-dismiss" @click="dismissNotification(n)" title="Dismiss">✕</button>
+                                                        </div>
+                                                    </div>
+                                                    <div class="text-sm text-white">{{ n.message }}</div>
+                                                </div>
+                                            </div>
+                                        </template>
+                                        <div v-if="notificationSystem.totalActiveCount.value === 0" class="text-slate-400 text-xs italic text-center">
+                                            No active notifications.
+                                        </div>
+                                    </div>
+
+                                    <div class="section-label flex-row-between pl-0 pr-0 mb-8">Quick Actions</div>
+                                    <div class="flex-col gap-8 mb-16">
+                                        <button class="btn btn-slate w-full" @click="selectedType = ''; isGlobalMenuOpen = false">
+                                            🏠 Worker Overview
+                                        </button>
+                                        <button class="btn btn-slate w-full" @click="selectedType = 'maintenance'; isGlobalMenuOpen = false">
+                                            ⚙️ Maintenance
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Permanent Worker Node Sidebar -->
+                        <div class="sidebar worker-permanent-sidebar">
+                            <div class="sidebar-scroll">
+                                <div class="section-label flex-row-between pl-0 pr-0 mb-8 mt-4">
+                                    PLCs
+                                    <button v-if="!managedMode" @click="addPLC()" class="btn btn-sm btn-outline table-btn-small">+</button>
+                                </div>
+                                <div class="flex-col gap-4 mb-16">
+                                    <div v-for="(p, i) in config.plcs" :key="'plc'+i" @click="selectNode('plc', i)" class="tree-item cursor-pointer" :class="{ active: selectedType==='plc' && selectedIdx===i }" :title="p.name || 'PLC'">
+                                        🎛️ {{ p.name || 'PLC' }}<span v-if="plcHasBadTags(p.name)" class="text-yellow ml-4">⚠️</span>
+                                    </div>
+                                    <div v-if="!config.plcs || config.plcs.length === 0" class="text-slate-500 text-xs italic pl-8">No PLCs configured</div>
+                                </div>
+
+                                <div class="section-label flex-row-between pl-0 pr-0 mb-8">
+                                    Agents
+                                    <button v-if="!managedMode" @click="addAgent()" class="btn btn-sm btn-outline table-btn-small">+</button>
+                                </div>
+                                <div class="flex-col gap-4 mb-16">
+                                    <div v-for="(a, i) in config.agents" :key="'agent'+i" @click="selectNode('agent', i)" class="tree-item cursor-pointer" :class="{ active: selectedType==='agent' && selectedIdx===i }" :title="a.name || 'Agent'">
+                                        📡 {{ a.name || 'Agent' }}
+                                    </div>
+                                    <div v-if="!config.agents || config.agents.length === 0" class="text-slate-500 text-xs italic pl-8">No agents configured</div>
+                                </div>
+                            </div>
+                            <div class="sidebar-footer">
+                                <div v-if="managedMode" class="text-center text-white mb-12 text-xs">Configuration locked by Tag Publisher Manager</div>
+                                <button v-if="isSaving" class="btn btn-slate w-full" disabled>⏳ Saving...</button>
+                                <button v-else @click="saveConfig" class="btn btn-blue w-full" :disabled="managedMode || !isDirty || !canEdit">
+                                    💾 Save Configuration
+                                </button>
+                                <div v-if="authEnabled && currentUser && currentUser.role === 'viewer'" class="text-center text-slate-400 text-xs mt-8">Viewers cannot modify configuration</div>
+                            </div>
+                        </div>
+
+                        <!-- Main Content Area -->
+                        <div class="manager-workspace-area" @input="updateDirtyState" @change="updateDirtyState" @click="updateDirtyState">
+                            <!-- Worker Overview -->
+                            <div v-if="!selectedType" class="dashboard-layout-wrapper p-24">
+                                <div class="dashboard-main-content">
+                                    <!-- Worker Info Card -->
+                                    <div class="worker-tile-card mb-24" style="max-width: 600px;">
+                                        <div class="tile-header mb-16">
+                                            <span class="tile-title text-lg">{{ workerName }}</span>
+                                            <span class="font-bold text-xs text-green">● Online</span>
+                                        </div>
+
+                                        <div class="tile-metrics-list">
+                                            <div class="tile-metric-item">
+                                                <span>Worker ID:</span>
+                                                <span class="tile-metric-value font-mono text-xs">{{ workerId || 'Loading...' }}</span>
+                                            </div>
+                                            <div class="tile-metric-item">
+                                                <span>Total Enabled Tags:</span>
+                                                <span class="tile-metric-value">{{ totalEnabledTags }}</span>
+                                            </div>
+                                            <div class="tile-metric-item">
+                                                <span>Active Mappings:</span>
+                                                <span class="tile-metric-value">{{ totalMappings }}</span>
+                                            </div>
+                                            <div class="tile-metric-item">
+                                                <span>Queue Usage:</span>
+                                                <span class="tile-metric-value" :class="{'text-red font-bold': maxQueueMB > 0 && (queueSizeMB / maxQueueMB) >= 0.90}">
+                                                    {{ maxQueueMB > 0 ? Math.round((queueSizeMB / maxQueueMB) * 100) : 0 }}%
+                                                    <span class="text-xs text-normal">({{ queueSizeMB }} MB / {{ maxQueueMB }} MB)</span>
+                                                </span>
+                                            </div>
+                                        </div>
+
+                                        <div class="tile-action-row mt-16 pt-16 border-top-light">
+                                            <div v-if="!renameEditing || managedMode" class="flex-row-center gap-8 flex-1">
+                                                <span class="text-slate-400 text-xs">Name:</span>
+                                                <span class="text-white">{{ workerName }}</span>
+                                                <button v-if="!managedMode" @click="renameEditing = true" class="btn btn-xs btn-outline">✎ Edit</button>
+                                            </div>
+                                            <div v-else class="flex-row-gap-10 flex-1">
+                                                <input v-model="workerNameDraft" @keyup.enter="saveWorkerName" @keyup.esc="renameEditing = false; workerNameDraft = workerName" class="flex-1" autofocus>
+                                                <button class="btn btn-green btn-xs" @click="saveWorkerName" title="Save Name">✓</button>
+                                                <button class="btn btn-outline btn-xs" @click="renameEditing = false; workerNameDraft = workerName" title="Cancel">✕</button>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <!-- System Logs Panel -->
+                                    <div class="panel mb-24">
+                                        <div class="panel-title">📄 System Logs</div>
+                                        <div class="text-white mb-15 text-xs">Logs rotate daily. Click a date to open the raw log in a new browser tab.</div>
+                                        <div v-if="availableLogs.length === 0" class="text-slate-400 text-xs italic">No log files available yet.</div>
+                                        <div class="flex-row-center flex-wrap gap-10">
+                                            <a v-for="logFile in availableLogs" :key="logFile" :href="'/api/logs/view?file=' + logFile" target="_blank" class="btn btn-outline flex-row-center no-underline">
+                                                📄 {{ logFile.replace('gateway-', '').replace('.log', '') }}
+                                            </a>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Maintenance View -->
+                            <div v-else-if="selectedType === 'maintenance'" class="p-24">
+                                <div class="flex-row-center mb-24">
+                                    <button class="btn btn-outline mr-15" @click="selectedType = ''">← Worker Overview</button>
+                                    <h2 class="text-white m-0">⚙️ Maintenance</h2>
+                                </div>
+
+                                <div class="panel" v-if="!managedMode">
+                                    <div class="panel-title">Account &amp; Security</div>
+                                    <div class="maintenance-bg mb-15" v-if="authEnabled && currentUser">
+                                        <div class="grid grid-cols-2">
+                                            <div>
+                                                <label class="text-white">Your Username</label>
+                                                <input v-model="selfNewUsername" placeholder="New username">
+                                            </div>
+                                            <div class="flex-row-center items-end gap-8">
+                                                <button class="btn btn-blue" @click="changeOwnUsername">Update Username</button>
+                                            </div>
+                                            <div>
+                                                <label class="text-white">Your New Password</label>
+                                                <input type="password" v-model="selfNewPassword" placeholder="New password">
+                                            </div>
+                                            <div class="flex-row-center items-end gap-8">
+                                                <button class="btn btn-blue" @click="changeOwnPassword">Update Password</button>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div v-if="authEnabled && canManageUsers" class="maintenance-bg mb-24">
+                                        <div v-if="isSuperadmin">
+                                            <label class="maintenance-label mb-12">Create User</label>
+                                            <div class="grid grid-cols-3 mb-15">
+                                                <div>
+                                                    <label class="text-white">Username</label>
+                                                    <input v-model="createUserUsername" placeholder="New username">
+                                                </div>
+                                                <div>
+                                                    <label class="text-white">Password</label>
+                                                    <input type="password" v-model="createUserPassword" placeholder="Temporary password">
+                                                </div>
+                                                <div>
+                                                    <label class="text-white">Role</label>
+                                                    <select v-model="createUserRole">
+                                                        <option value="viewer">viewer</option>
+                                                        <option value="admin">admin</option>
+                                                        <option value="superadmin">superadmin</option>
+                                                    </select>
+                                                </div>
+                                            </div>
+                                            <div class="flex-row-center mb-20">
+                                                <button class="btn btn-green" @click="superadminCreateUser">Create User</button>
+                                            </div>
+                                        </div>
+
+                                        <label class="maintenance-label mb-12">User Credential Management</label>
+                                        <table class="table">
+                                            <thead>
+                                                <tr>
+                                                    <th>User</th>
+                                                    <th>Role</th>
+                                                    <th v-if="isSuperadmin">Username</th>
+                                                    <th v-if="isSuperadmin">New Password</th>
+                                                    <th class="text-right">Actions</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                <tr v-if="authUsers.length === 0">
+                                                    <td colspan="5" class="text-center text-white p-20">No users found.</td>
+                                                </tr>
+                                                <tr v-for="u in authUsers" :key="'worker-user-' + u.id">
+                                                    <td>{{ u.username }}</td>
+                                                    <td>{{ u.role }}</td>
+                                                    <td v-if="isSuperadmin"><input v-model="superadminUsernameDrafts[u.id]" placeholder="Username"></td>
+                                                    <td v-if="isSuperadmin"><input type="password" v-model="superadminPasswordDrafts[u.id]" placeholder="New password"></td>
+                                                    <td class="text-right">
+                                                        <div class="action-btn-group">
+                                                            <button v-if="isSuperadmin" class="btn btn-outline btn-xs" @click="superadminChangeUsername(u.id)">Save Username</button>
+                                                            <button v-if="isSuperadmin" class="btn btn-blue btn-xs" @click="superadminChangePassword(u.id)">Save Password</button>
+                                                            <button v-if="isSuperadmin" class="btn btn-danger btn-xs" :disabled="currentUser && currentUser.id === u.id" @click="superadminDeleteUser(u.id, u.username)">Delete</button>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+                                    </div>
+
+                                    <hr class="divider-full w-full">
+
+                                    <div class="panel-title flex-row-between">
+                                        System Backups
+                                        <button @click="createBackup" class="btn btn-green" :disabled="backupBusy || !canEdit">{{ backupBusy ? 'Backing Up...' : 'Backup Now' }}</button>
+                                    </div>
+                                    <div class="maintenance-bg">
+                                        <div class="mb-12">
+                                            <label class="maintenance-label">Enable Automatic Backups</label>
+                                            <div class="maintenance-options-row">
+                                                <label class="checkbox-label text-normal"><input type="checkbox" v-model="backupConfig.daily" @change="saveBackupConfig" class="checkbox-inline" :disabled="!canEdit"> Daily</label>
+                                                <label class="checkbox-label text-normal"><input type="checkbox" v-model="backupConfig.weekly" @change="saveBackupConfig" class="checkbox-inline" :disabled="!canEdit"> Weekly (Sunday)</label>
+                                                <label class="checkbox-label text-normal"><input type="checkbox" v-model="backupConfig.monthly" @change="saveBackupConfig" class="checkbox-inline" :disabled="!canEdit"> Monthly (1st)</label>
+                                            </div>
+                                        </div>
+                                        <div class="max-w-220">
+                                            <label>Number of scheduled backups to keep</label>
+                                            <input type="number" v-model.number="backupConfig.keepCount" @change="saveBackupConfig" min="1" max="100" :disabled="!canEdit">
+                                            <small class="hint mt-4">Manual backups are exempt from this limit.</small>
+                                        </div>
+                                    </div>
+                                    <table class="table">
+                                        <thead>
+                                            <tr>
+                                                <th>Backup File</th>
+                                                <th class="w-110">Type</th>
+                                                <th class="text-right w-260">Actions</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            <tr v-if="availableBackups.length === 0">
+                                                <td colspan="3" class="text-center text-white p-20">No backups found. Click "Backup Now" to create one.</td>
+                                            </tr>
+                                            <tr v-for="b in availableBackups" :key="b">
+                                                <td class="font-mono text-xs">{{ b }}</td>
+                                                <td>
+                                                    <span v-if="b.startsWith('manual')" class="backup-badge-manual">Manual</span>
+                                                    <span v-else-if="b.startsWith('daily')" class="backup-badge-daily">Daily</span>
+                                                    <span v-else-if="b.startsWith('weekly')" class="backup-badge-weekly">Weekly</span>
+                                                    <span v-else-if="b.startsWith('monthly')" class="backup-badge-monthly">Monthly</span>
+                                                    <span v-else class="text-white">System</span>
+                                                </td>
+                                                <td class="text-right">
+                                                    <div class="action-btn-group">
+                                                        <button @click="downloadBackup(b)" class="btn btn-outline btn-xs">Download</button>
+                                                        <button @click="restoreBackup(b)" class="btn btn-blue btn-xs" :disabled="!canEdit">Restore</button>
+                                                        <button @click="deleteBackup(b)" class="btn btn-red btn-xs" :disabled="!canEdit">Delete</button>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+
+                                    <hr class="divider-full w-full">
+                                    <div>
+                                        <label>Restore from external .db file</label>
+                                        <small class="hint mb-12 inline-block">Overwrites the live configuration and restarts the gateway immediately.</small>
+                                        <input type="file" ref="dbRestore" class="hidden" accept=".db" @change="uploadDB" :disabled="!canEdit">
+                                        <div><button @click="$refs.dbRestore.click()" class="btn btn-outline w-auto" :disabled="!canEdit">📤 Upload .db File</button></div>
+                                    </div>
+                                    <hr class="divider-full w-full">
+                                    <div>
+                                        <label>Import / Export JSON Template</label>
+                                        <small class="hint mb-12 inline-block">Export or load the raw configuration workspace.</small>
+                                        <div class="flex-row-gap-10">
+                                            <button @click="exportWorkerConfigJson" class="btn btn-outline w-auto" :disabled="managedMode">📤 Export .json</button>
+                                            <input type="file" ref="workerJsonImport" class="hidden" accept=".json, .gz, application/json, application/gzip" @change="importWorkerConfigJson" :disabled="managedMode || !canEdit">
+                                            <button @click="$refs.workerJsonImport.click()" class="btn btn-outline w-auto" :disabled="managedMode || !canEdit">📥 Import Configuration</button>
+                                        </div>
+                                    </div>
+                                    <hr class="divider-full w-full">
+                                    <div>
+                                        <label>Database Tools</label>
+                                        <button @click="cleanUpDuplicates" class="btn btn-outline w-auto" :disabled="!canEdit">🧹 Clean Up Duplicates</button>
+                                    </div>
+                                </div>
+                                <div v-else class="panel">
+                                    <div class="text-center text-white p-24">Maintenance is disabled in managed mode.</div>
+                                </div>
+                            </div>
+
+                            <!-- PLC/Agent Editors -->
+                            <div v-else-if="selectedType === 'plc' || selectedType === 'agent'" class="p-24">
+                                <div class="flex-row-center mb-24">
+                                    <button class="btn btn-outline mr-15" @click="selectedType = ''">← Worker Overview</button>
+                                    <h2 class="text-white m-0">{{ editorTitle }}</h2>
+                                </div>
+                                <plc-editor v-if="selectedType === 'plc' && activePLC" :plc="activePLC" :managed="managedMode" :live-status="liveStatus" @delete="deleteNode('plc')"></plc-editor>
+                                <agent-editor v-if="selectedType === 'agent' && activeAgent" :agent="activeAgent" :managed="managedMode" :plcs="config.plcs" :queue-size-mb="queueSizeMB" :max-queue-mb="maxQueueMB" @delete="deleteNode('agent')"></agent-editor>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </template>
+        </template>
+    </div>
+
+    <template id="plc-editor-template">
+        <div class="editor-container">
+            <div class="panel">
+                <div class="panel-title flex-row-between">Connection & Polling <button v-if="!managed" @click="$emit('delete')" class="btn btn-red">Delete PLC</button></div>
+                <div class="grid-col-span-full"><label class="checkbox-label"><input type="checkbox" class="checkbox-inline" v-model="plc.enabled" :disabled="managed"><b>Enabled</b></label></div>
+                <div class="grid">
+                    <div><label>Name</label><input v-model="plc.name" :disabled="managed"></div>
+                    <div class="flex-row-gap-10">
+                        <div class="flex-1">
+                            <label>Host</label>
+                            <input v-model="plc.host" :disabled="managed" placeholder="IP Address">
+                        </div>
+                        <div>
+                            <label>Port</label>
+                            <input type="number" v-model.number="plc.port" :disabled="managed || plc.type === 'control_logix'" class="input-small-m" placeholder="Auto">
+                        </div>
+                    </div>
+                    <div>
+                        <label>Model</label>
+                        <select v-model="plc.type" :disabled="managed">
+                            <option value="control_logix">Allen-Bradley</option>
+                            <option value="siemens_s7">Siemens S7</option>
+                            <option value="modbus_tcp">Modbus TCP</option>
+                        </select>
+                    </div>
+                    <div v-if="plc.type === 'control_logix'">
+                        <label>Slot</label>
+                        <div class="flex-row-center-sm"><span class="text-bold-gray">1,</span><input v-model="logixSlotPath" placeholder="e.g. 3" class="input-small" :disabled="managed"></div>
+                    </div>
+                    <template v-else-if="plc.type === 'siemens_s7'">
+                        <div class="flex-row-gap-10-end flex-wrap">
+                            <div>
+                                <label>Rack</label>
+                                <input type="number" v-model.number="plc.rack" class="input-small" :disabled="managed">
+                            </div>
+                            <div>
+                                <label>Slot</label>
+                                <input type="number" v-model.number="plc.slot" class="input-small" :disabled="managed">
+                            </div>
+                            <div>
+                                <label>Connection Type</label>
+                                <select v-model.number="plc.connectionType" class="w-110" :disabled="managed">
+                                    <option :value="0">Default (3)</option>
+                                    <option :value="1">1 - PG</option>
+                                    <option :value="2">2 - OP</option>
+                                    <option :value="3">3 - Basic</option>
+                                </select>
+                            </div>
+                        </div>
+                    </template>
+                </div>
+                <div class="editor-footer-row">
+                    <label class="checkbox-label"><input type="checkbox" class="checkbox-inline" v-model="plc.useMasterRate" :disabled="managed">Use Master Polling Rate</label>
+                    <div class="w-150"><input type="number" v-model.number="plc.masterRateMs" :disabled="!plc.useMasterRate || managed"></div>
+                </div>
+                <div v-if="plc.type === 'control_logix'" class="flex-row-center pt-15">
+
+                    <label class="checkbox-label"><input type="checkbox" v-model="plc.useLargeForwardOpen" class="checkbox-inline" :disabled="managed">Enable Large Forward Open (firmware v21+ ControlLogix/CompactLogix)</label>
+                </div>
+            </div>
+
+            <div class="panel">
+                <div class="panel-title flex-row-between">
+                    <span>Tags Configuration ({{ plc.tags ? plc.tags.length : 0 }} Total<span v-if="badTagCount > 0">, {{ badTagCount }} Bad</span>)</span>
+                    <div class="flex-row-gap-10">
+                        <input v-model="tagSearch" @input="tagDisplayLimit = 100" placeholder="Search tags..." class="input-medium">
+                        <input type="file" ref="csvFileRef" class="hidden" accept=".csv" @change="importCSV">
+                        <button v-if="!managed" @click="$refs.csvFileRef.click()" class="btn btn-outline">📥 Import CSV</button>
+                        <button v-if="!managed" @click="addTag" class="btn btn-green">+ Add Tag</button>
+                    </div>
+                </div>
+
+                <div v-if="filteredTags.length > visibleTags.length" class="text-white mb-12 text-xs">Showing {{ visibleTags.length }} of {{ filteredTags.length }} results. Use search or load more.</div>
+
+                <table class="tags-table">
+                    <thead>
+                        <tr>
+                            <!-- <th v-if="showPlcTagSelection" class="select-col" title="Select/Deselect All"><input type="checkbox" :checked="allVisiblePlcTagsSelected" :indeterminate.prop="someVisiblePlcTagsSelected" @change="toggleSelectAllVisiblePlcTags($event.target.checked)"></th> -->
+                            <th class="w-30 text-center cursor-pointer" @click="toggleStatusSort" title="Sort by Status"><span class="disable-select text-xs">{{ tagStatusSort === 'none' ? '↕' : (tagStatusSort === 'good' ? '▲' : '▼') }}</span></th>
+                            <th class="w-40 text-center" title="Enabled">En<div v-if="showPlcTagSelection" class="mt-4"><input type="checkbox" @change="bulkUpdatePlcTags('enabled', $event)" title="Enable/Disable selected"></div>
+                            </th>
+                            <th>Name</th>
+                            <th>Address</th>
+                            <th v-if="plc.type === 'control_logix' || plc.type === 'modbus_tcp'">Type</th>
+                            <th>Rate (ms)<div v-if="showPlcTagSelection" class="mt-4"><input type="number" class="bulk-input" placeholder="...ms" @change="bulkUpdatePlcTags('scanRateMs', $event)" title="Set rate for selected (Press Enter)"></div>
+                            </th>
+                            <th class="w-40"><button v-if="showPlcTagSelection && !managed" @click="deleteSelectedPlcTags" class="btn-red table-btn-red" title="Delete Selected">✕</button></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="(t, ti) in visibleTags" :key="'tag_' + ti" @click="onPlcTagRowClick(t, ti, $event)" :class="{'row-selected': selectedPlcTags.has(t)}">
+                            <!-- <td v-if="showPlcTagSelection" class="select-col" title="Select Row"><input type="checkbox" :checked="selectedPlcTags.has(t)" @change="togglePlcTagSelection(t, $event.target.checked)"></td> -->
+                            <td class="text-center">
+                                <div class="status-dot inline-block m-0" :class="getStatusClass(plc.name, t.address)"></div>
+                            </td>
+                            <td class="text-center"><input type="checkbox" v-model="t.enabled" :disabled="managed"></td>
+                            <td><input v-model="t.name" placeholder="Alias / Friendly name" :disabled="managed"></td>
+                            <td><input v-model="t.address" placeholder="e.g. DB1796,REAL30" :disabled="managed"></td>
+                            <td v-if="plc.type === 'control_logix' || plc.type === 'modbus_tcp'">
+                                <span v-if="plc.type === 'modbus_tcp' && isModbusString(t.address)" class="text-muted text-small disable-select">STRING</span>
+
+                                <select v-else-if="plc.type === 'modbus_tcp'" v-model="t.dataType" :disabled="managed" class="input-table-select">
+                                    <option value="INT">INT (16-bit Signed)</option>
+                                    <option value="UINT">UINT (16-bit Unsigned)</option>
+                                    <option value="DINT">DINT (32-bit Signed)</option>
+                                    <option value="DWORD">DWORD (32-bit Unsigned)</option>
+                                    <option value="REAL">REAL (32-bit Float)</option>
+                                </select>
+
+                                <select v-else-if="plc.type === 'control_logix'" v-model="t.dataType" :disabled="managed">
+                                    <option v-for="dt in dataTypes" :key="dt" :value="dt">{{ dt }}</option>
+                                </select>
+                            </td>
+                            <td><input type="number" v-model.number="t.scanRateMs" :disabled="plc.useMasterRate || managed"></td>
+                            <td class="text-center"><button v-if="!managed" @click="removeTag(t)" class="btn-red table-btn-red" title="Delete Tag">✕</button></td>
+                        </tr>
+                    </tbody>
+                </table>
+                <div v-if="filteredTags.length > visibleTags.length" class="pagination-controls"><button @click="tagDisplayLimit += 100" class="btn btn-outline input-medium">Load 100 More ↓</button></div>
+            </div>
+        </div>
+    </template>
+
+    <template id="agent-editor-template">
+        <div class="editor-container">
+            <div class="panel">
+                <div class="panel-title flex-row-between">Broker Details <button v-if="!managed" @click="$emit('delete')" class="btn btn-red">Delete Agent</button></div>
+                <div class="grid-col-span-full"><label class="checkbox-label"><input type="checkbox" class="checkbox-inline" v-model="agent.enabled" :disabled="managed"><b>Enabled</b></label></div>
+                <div class="grid">
+                    <div><label>Name</label><input v-model="agent.name" :disabled="managed"></div>
+                    <div><label>Host</label><input v-model="agent.host" :disabled="managed"></div>
+                    <div><label>Port</label><input type="number" v-model.number="agent.port" :disabled="managed"></div>
+                    <div><label>QoS</label>
+                        <select v-model.number="agent.qos" :disabled="managed">
+                            <option :value="0">0</option>
+                            <option :value="1">1</option>
+                            <option :value="2">2</option>
+                        </select>
+                    </div>
+                    <div v-if="agent.useTLS"><label>Username (optional)</label><input v-model="agent.user" :disabled="managed"></div>
+                    <div v-if="agent.useTLS"><label>Password (optional)</label><input type="password" v-model="agent.pass" :disabled="managed"></div>
+                    <div>
+                        <label>Client ID</label>
+                        <div v-if="!editingClientId || managed" class="client-id-display" title="Click to edit" @click="!managed && (editingClientId = true)">
+                            {{ agent.clientId }} <span v-if="!managed" class="edit-hint">✎</span>
+                        </div>
+                        <input v-else v-model="agent.clientId" @blur="editingClientId = false" @keyup.enter="editingClientId = false" class="client-id-input" autocomplete="off" spellcheck="false">
+                    </div>
+                    <div class="tls-options-row">
+                        <label class="checkbox-label"><input type="checkbox" class="checkbox-inline" v-model="agent.useTLS" :disabled="managed"><b>Use TLS/SSL</b></label>
+                        <label v-if="agent.useTLS" class="checkbox-label"><input type="checkbox" class="checkbox-inline" v-model="agent.validateCert" :disabled="managed"><b>Validate Certificate</b></label>
+                    </div>
+                </div>
+            </div>
+
+            <div class="panel">
+                <div class="panel-title">Publish Configuration</div>
+                <div class="grid">
+                    <div>
+                        <label>Topic Format String</label>
+                        <div class="flex-row-gap-10"><input v-model="agent.topicFormat" class="flex-1" :disabled="managed"><button v-if="!managed" @click="applyTopicFormat" class="btn btn-outline">Apply to Mappings</button></div>
+
+                        <small class="hint mt-6">
+                            Variables: <code>$PLCNAME</code>, <code>$PLCADDRESS</code><span v-show="agent.publishMode !== 'json-vtq2'">, <code>$TAGNAME</code>, <code>$TAGADDRESS</code></span>.
+                        </small>
+
+                        <div v-if="agent.publishMode === 'json-vtq2' && (agent.topicFormat.includes('$TAGNAME') || agent.topicFormat.includes('$TAGADDRESS'))" class="text-red text-xs mt-4">
+                            <b>⚠️ Warning:</b> Using tag-level variables in Batched mode will break payload grouping and cause severe network/CPU overhead!
+                        </div>
+                    </div>
+                    <div>
+                        <label>Publish Mode</label>
+                        <select v-model="agent.publishMode" :disabled="managed">
+                            <option value="raw">Raw</option>
+                            <option value="json-vtq1">JSON-VTQ1 (Single)</option>
+                            <option value="json-vtq2">JSON-VTQ2 (Batched)</option>
+                            <!-- <option value="sparkplugb">Sparkplug B</option> -->
+                        </select>
+                    </div>
+                    <div>
+                        <label class="checkbox-label"><input type="checkbox" class="checkbox-inline" v-model="agent.storeAndForward" :disabled="agent.publishMode === 'raw' || managed"><b>Store &amp; Forward</b></label>
+                        <div v-if="agent.publishMode !== 'raw' && agent.storeAndForward && maxQueueMb > 0" class="queue-status mt-15">
+                            <label><b>Store &amp; Forward Queue</b></label>
+                            <div class="queue-bar">
+                                <div class="queue-bar-fill" :style="{ width: queuePercentFull + '%' }" :class="{ warn: queuePercentFull >= 70, danger: queuePercentFull >= 90 }"></div>
+                            </div>
+                            <div class="queue-text">{{ queueSizeMb.toFixed(1) }} MB / {{ maxQueueMb }} MB ({{ queuePercentFull }}%)</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="panel">
+                <div class="panel-title flex-row-between"><span>Tag Browser</span><input v-model="tagBrowserSearch" placeholder="Search tags..." class="input-medium-lg" /></div>
+                <div class="browser-container">
+                    <div v-if="plcs.length === 0" class="text-white">No PLCs available.</div>
+                    <div v-for="(p, pi) in plcs" :key="'brow-plc-'+pi" class="tree-node">
+                        <div class="plc-row">
+                            <span class="toggle" @click="toggleTree(pi)">{{ expandedTree[pi] ? '▼' : '▶' }}</span>
+                            <input type="checkbox" :checked="isPlcFullyMapped(p)" :indeterminate.prop="isPlcPartiallyMapped(p)" @change="togglePlcMappings(p, $event.target.checked)" :disabled="managed">
+                            <span class="plc-name">{{ p.name }} ({{ p.tags && p.tags.length ? p.tags.length : 0 }} tags)</span>
+                        </div>
+                        <div v-show="expandedTree[pi]" class="tree-children">
+                            <div class="tag-row" v-for="(t, ti) in getFilteredPlcTagsForBrowser(p).slice(0, getTagBrowserLimit(p.name))" :key="t.address" @click="!managed && onBrowserTagClick(p, t, ti, $event)">
+                                <span class="tag-indent"></span><input type="checkbox" :checked="mappedTagSet.has(p.name + '::' + t.address)" class="pointer-events-none" :disabled="managed"><span class="tag-name disable-select">{{ t.name || t.address }}</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <hr class="divider-full">
+                <div class="panel-title">
+                    Mappings ({{ agent.mappings && agent.mappings.length ? agent.mappings.length : 0 }} Total)
+                    <input v-model="mappingSearch" @input="mappingDisplayLimit = 100" placeholder="Search specific mappings..." class="input-large text-normal">
+                </div>
+                <table class="mappings-table">
+                    <thead>
+                        <tr>
+                            <!-- <th v-if="showMappingSelection" class="select-col mappings-col-checkbox"> -->
+                            <!-- <input type="checkbox" :checked="allVisibleMappingsSelected" :indeterminate.prop="someVisibleMappingsSelected" @change="toggleSelectAllVisibleMappings($event.target.checked)">
+                            </th> -->
+                            <th class="text-center mappings-col-en">
+                                En<div v-if="showMappingSelection && !managed" class="mt-4"><input type="checkbox" @change="bulkUpdateMappings('enabled', $event)" title="Enable/Disable selected"></div>
+                            </th>
+                            <th class="mappings-col-plc">PLC</th>
+                            <th class="mappings-col-source">Source</th>
+                            <th class="mappings-col-topic">Topic</th>
+                            <th class="mappings-col-rate">
+                                Rate<div v-if="showMappingSelection && !managed" class="mt-4"><input type="number" class="bulk-input" placeholder="...ms" @change="bulkUpdateMappings('pubIntervalMs', $event)" title="Set rate for selected (Press Enter)"></div>
+                            </th>
+                            <th class="mappings-col-chg">
+                                Chg<div v-if="showMappingSelection && !managed" class="mt-4"><input type="checkbox" @change="bulkUpdateMappings('onChangeOnly', $event)" title="Publish onChangeOnly for selected"></div>
+                            </th>
+                            <th v-if="!managed" class="mappings-col-del">
+                                <button v-if="showMappingSelection" @click="deleteSelectedMappings" class="btn-red table-btn-red" title="Delete Selected">✕</button>
+                            </th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="(m, mi) in visibleMappings" :key="m.plcName + m.address" @click="!managed && onMappingRowClick(m, mi, $event)" :class="{'row-selected': selectedMappings.has(m)}">
+
+                            <!-- <td v-if="showMappingSelection" class="select-col mappings-col-checkbox">
+                                <input type="checkbox" :checked="selectedMappings.has(m)" @change="toggleMappingSelection(m, $event.target.checked)">
+                            </td> -->
+
+                            <td class="text-center mappings-col-en">
+                                <input type="checkbox" v-model="m.enabled" :disabled="managed">
+                            </td>
+
+                            <td class="mappings-col-plc" :title="m.plcName">{{ m.plcName }}</td>
+
+                            <td class="mappings-col-source" :title="getTagDisplayName(m.plcName, m.address)">{{ getTagDisplayName(m.plcName, m.address) }}</td>
+
+                            <td class="mappings-col-topic" :title="m.topic">
+                                <div v-if="editingMappingId !== (m.plcName + m.address) || managed" class="client-id-display" @click="!managed && startEditingTopic(m)">
+                                    <span class="text-truncate">{{ m.topic }}</span>
+                                    <span v-if="!managed" class="edit-hint">✎</span>
+                                </div>
+                                <input v-else v-model="m.topic" @blur="stopEditingTopic(m)" @keyup.enter="stopEditingTopic(m)" class="client-id-input">
+                            </td>
+
+                            <td class="mappings-col-rate">
+                                <input type="number" min="500" step="100" v-model.number="m.pubIntervalMs" @change="clampPubInterval(m)" :disabled="managed">
+                            </td>
+
+                            <td class="text-center mappings-col-chg">
+                                <input type="checkbox" v-model="m.onChangeOnly" :disabled="managed">
+                            </td>
+
+                            <td class="text-center mappings-col-del" v-if="!managed">
+                                <button @click="removeMapping(m)" class="btn-red table-btn-red">✕</button>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+                <div v-if="filteredMappings.length > visibleMappings.length" class="pagination-text">Showing {{ visibleMappings.length }} of {{ filteredMappings.length }} results.</div>
+                <div v-if="filteredMappings.length > visibleMappings.length" class="pagination-controls">
+                    <button @click="mappingDisplayLimit += 100" class="btn btn-outline input-medium">Load 100 More ↓</button>
+                </div>
+            </div>
+        </div>
+    </template>
+
+    <script type="module" src="/js/app.js"></script>
+</body>
+
+</html>

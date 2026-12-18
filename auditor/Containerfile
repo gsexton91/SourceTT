@@ -1,0 +1,39 @@
+# -- Stage 1: Builder --
+FROM golang:1.25-alpine3.22 AS builder
+
+RUN sed -i 's/https/http/g' /etc/apk/repositories && \
+    apk add --no-cache git
+RUN git config --global http.sslVerify false
+
+WORKDIR /app
+
+ENV GOPROXY=direct
+ENV GOINSECURE=*
+ENV GOSUMDB=off
+
+# Copy the go module files and download dependencies
+COPY go.mod go.sum ./
+RUN go mod download
+
+# Copy the actual Go code
+COPY *.go ./
+
+# Compile a 100% statically linked binary
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o tag-auditor .
+
+# -- Stage 2: Runtime --
+FROM alpine:3.22
+
+WORKDIR /app
+# Add root certificates in case your broker uses TLS later, and tzdata for timezones
+RUN sed -i 's/https/http/g' /etc/apk/repositories && \
+    apk add --no-cache ca-certificates tzdata
+
+# Pull the compiled binary from the builder stage
+COPY --from=builder /app/tag-auditor .
+
+RUN adduser -D tagauditoruser
+
+USER tagauditoruser
+# ENTRYPOINT is the secret to making the CLI flags work!
+ENTRYPOINT ["/app/tag-auditor"]

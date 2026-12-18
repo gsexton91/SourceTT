@@ -1,0 +1,46 @@
+FROM golang:1.25.2-alpine3.22 AS builder
+
+RUN sed -i 's/https/http/g' /etc/apk/repositories && \
+    apk add --no-cache git
+RUN git config --global http.sslVerify false
+
+WORKDIR /app
+ENV CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+
+ENV GOPROXY=direct
+ENV GOINSECURE=*
+ENV GOSUMDB=off
+
+# Copy go.mod from root (module is tag-publisher)
+COPY go.mod go.sum ./
+RUN go mod download
+
+# Copy shared package (which now includes the static UI files)
+COPY shared/ ./shared/
+
+# Copy manager source (no static folder needed here anymore)
+COPY manager/*.go ./manager/
+
+RUN go build -v -ldflags="-w -s" -o tag-publisher-manager ./manager
+
+
+FROM alpine:3.22
+WORKDIR /app
+
+RUN sed -i 's/https/http/g' /etc/apk/repositories && \
+    apk add --no-cache ca-certificates
+
+COPY --from=builder /app/tag-publisher-manager .
+
+RUN adduser -D manageruser
+
+RUN mkdir -p /data && chown -R manageruser:manageruser /data
+
+ENV DB_PATH="/data/fleet.db"
+ENV LOG_PATH="/data/logs"
+
+EXPOSE 8090
+
+USER manageruser
+
+ENTRYPOINT ["/app/tag-publisher-manager"]

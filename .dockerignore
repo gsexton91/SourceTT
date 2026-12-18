@@ -1,0 +1,38 @@
+# Local Environment Variables
+.env
+*.env
+dev.env
+
+# Local Development Data
+**/dev-data/
+**/data/
+**/logs/
+**/backups/
+tags.json
+
+# Build tracking files
+.*version
+
+# Git History
+.git/
+.gitignore
+
+# K8s and Helm manifests (Not needed inside the container)
+deployment.yaml
+chart/
+build.bash
+deploy.bash
+
+# Go Build Artifacts (from local machine)
+tag-publisher
+**/*.exe
+**/*.test
+**/*.out
+**/*.db
+**/*.db-shm
+**/*.db-wal
+
+# OS & IDE Files
+.DS_Store
+.vscode/
+.idea/
